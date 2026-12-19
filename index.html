@@ -48,19 +48,53 @@
       border-radius: 12px;
       margin-bottom: 16px;
     }
-    select {
+    select, input {
       background: var(--bg);
       color: var(--text);
       border: 1px solid #334155;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 0.95rem;
+    }
+    .btn-small {
+      background: var(--accent);
+      color: #0f172a;
+      border: none;
       padding: 10px 14px;
       border-radius: 8px;
-      font-size: 1rem;
+      font-weight: bold;
       cursor: pointer;
+    }
+    .btn-sim {
+      background: #334155;
+      color: var(--text);
+      border: 1px solid #475569;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    .btn-sim.active {
+      background: var(--yellow);
+      color: #0f172a;
+      border-color: var(--yellow);
     }
     .status {
       font-size: 0.85rem;
-      color: var(--green);
+      color: var(--yellow);
       margin-top: 4px;
+    }
+    .control-bar {
+      background: var(--card);
+      padding: 14px 18px;
+      border-radius: 12px;
+      margin-bottom: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.85rem;
     }
     .grid {
       display: grid;
@@ -142,6 +176,17 @@
       margin-top: 12px;
       font-size: 0.9rem;
     }
+    .diag-log {
+      font-family: monospace;
+      font-size: 0.78rem;
+      color: var(--muted);
+      background: var(--bg);
+      padding: 10px;
+      border-radius: 8px;
+      margin-top: 10px;
+      max-height: 90px;
+      overflow-y: auto;
+    }
   </style>
 </head>
 <body>
@@ -153,7 +198,7 @@
     <div class="header">
       <div>
         <h2 style="margin:0; font-size:1.3rem;">Deriv Live Tick & Over/Under Analyzer</h2>
-        <div class="status" id="status">Connecting to Deriv WebSocket...</div>
+        <div class="status" id="status">Connecting to Deriv public feed...</div>
       </div>
       <div>
         <select id="marketSelect">
@@ -166,6 +211,15 @@
           <option value="1HZ100V">Volatility 100 (1s) Index</option>
         </select>
       </div>
+    </div>
+
+    <div class="control-bar">
+      <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+        <span style="color:var(--muted);">App ID:</span>
+        <input type="text" id="appIdInput" value="1089" style="width:110px;" />
+        <button class="btn-small" id="reconnectBtn">Live Connect</button>
+      </div>
+      <button class="btn-sim" id="simBtn">Run RNG Practice Mode</button>
     </div>
 
     <div class="grid">
@@ -212,23 +266,46 @@
     <div class="card">
       <h3>Digit Frequency (0–9) — <span style="color:var(--green);">Green = Over</span> | <span style="color:var(--yellow);">Yellow = Barrier</span> | <span style="color:var(--red);">Red = Under</span></h3>
       <div class="digits-grid" id="digitsGrid"></div>
+      <div class="diag-log" id="diagLog">Connection log ready...</div>
     </div>
   </div>
 
   <script>
-    const APP_ID = 1089;
-    let ws;
+    const CANDIDATE_URLS = [
+      "wss://ws.derivws.com/websockets/v3?app_id=1089",
+      "wss://ws.derivws.com/websockets/v3?app_id=36544",
+      "wss://frontend.derivws.com/websockets/v3?app_id=1089",
+      "wss://blue.derivws.com/websockets/v3?app_id=1089",
+      "wss://green.derivws.com/websockets/v3?app_id=1089"
+    ];
+
+    let urlIndex = 0;
+    let ws = null;
+    let pingTimer = null;
+    let retryTimer = null;
+    let simTimer = null;
+    let isSimMode = false;
     let ticks = [];
     let selectedBarrier = 4;
+    let simPrice = 452180.50;
     const MAX_TICKS = 100;
 
     const marketSelect = document.getElementById('marketSelect');
+    const appIdInput = document.getElementById('appIdInput');
+    const reconnectBtn = document.getElementById('reconnectBtn');
+    const simBtn = document.getElementById('simBtn');
     const statusEl = document.getElementById('status');
     const quoteEl = document.getElementById('quoteDisplay');
     const lastDigitEl = document.getElementById('lastDigit');
     const lastRelationEl = document.getElementById('lastRelation');
     const digitsGrid = document.getElementById('digitsGrid');
     const barrierButtons = document.getElementById('barrierButtons');
+    const diagLog = document.getElementById('diagLog');
+
+    function logMsg(msg) {
+      const now = new Date().toLocaleTimeString();
+      diagLog.innerHTML = `[${now}] ${msg}<br>` + diagLog.innerHTML;
+    }
 
     function initUI() {
       digitsGrid.innerHTML = '';
@@ -260,49 +337,132 @@
       if (ticks.length > 0) updateStats();
     }
 
-    function connect(symbol) {
-      if (ws) ws.close();
-      ticks = [];
-      statusEl.textContent = 'Connecting...';
-      statusEl.style.color = '#eab308';
+    function stopAll() {
+      clearInterval(pingTimer);
+      clearTimeout(retryTimer);
+      clearInterval(simTimer);
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close();
+        ws = null;
+      }
+    }
 
-      ws = new WebSocket(`wss://ws.derivws.com/websockets/v3?app_id=${APP_ID}`);
+    function processTick(quoteStr) {
+      const lastDigit = parseInt(quoteStr.slice(-1), 10);
+      if (isNaN(lastDigit)) return;
+
+      quoteEl.textContent = quoteStr;
+      lastDigitEl.textContent = lastDigit;
+
+      if (lastDigit > selectedBarrier) {
+        lastRelationEl.textContent = `(Over ${selectedBarrier})`;
+        lastRelationEl.style.color = '#22c55e';
+      } else if (lastDigit < selectedBarrier) {
+        lastRelationEl.textContent = `(Under ${selectedBarrier})`;
+        lastRelationEl.style.color = '#ef4444';
+      } else {
+        lastRelationEl.textContent = `(On Barrier ${selectedBarrier})`;
+        lastRelationEl.style.color = '#eab308';
+      }
+
+      ticks.push(lastDigit);
+      if (ticks.length > MAX_TICKS) ticks.shift();
+      updateStats();
+    }
+
+    function startSimMode() {
+      stopAll();
+      isSimMode = true;
+      simBtn.classList.add('active');
+      simBtn.textContent = 'Practice Mode Active (RNG)';
+      ticks = [];
+      statusEl.textContent = `Simulated RNG Stream • ${marketSelect.value}`;
+      statusEl.style.color = '#eab308';
+      logMsg('Switched to built-in Crypto RNG Practice Mode.');
+
+      simTimer = setInterval(() => {
+        const arr = new Uint32Array(1);
+        window.crypto.getRandomValues(arr);
+        const digit = arr[0] % 10;
+        const delta = ((arr[0] % 200) - 100) / 10;
+        simPrice = Math.max(100, simPrice + delta);
+        const baseStr = simPrice.toFixed(1);
+        processTick(baseStr + digit);
+      }, 1000);
+    }
+
+    function connectLive(customId) {
+      stopAll();
+      isSimMode = false;
+      simBtn.classList.remove('active');
+      simBtn.textContent = 'Run RNG Practice Mode';
+      ticks = [];
+
+      const symbol = marketSelect.value;
+      let targetUrl;
+
+      if (customId && customId !== '1089') {
+        targetUrl = `wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(customId)}`;
+      } else {
+        targetUrl = CANDIDATE_URLS[urlIndex % CANDIDATE_URLS.length];
+      }
+
+      statusEl.textContent = `Connecting to Deriv server (${(urlIndex % CANDIDATE_URLS.length) + 1}/${CANDIDATE_URLS.length})...`;
+      statusEl.style.color = '#eab308';
+      logMsg(`Trying ${targetUrl}`);
+
+      try {
+        ws = new WebSocket(targetUrl);
+      } catch (err) {
+        logMsg(`Socket creation blocked: ${err.message}`);
+        statusEl.textContent = 'Browser blocked WebSocket — tap Practice Mode or check network.';
+        statusEl.style.color = '#ef4444';
+        return;
+      }
 
       ws.onopen = () => {
-        statusEl.textContent = `Connected • Streaming ${symbol}`;
+        statusEl.textContent = `Connected • Live ${symbol}`;
         statusEl.style.color = '#22c55e';
+        logMsg(`Connected successfully! Subscribing to ${symbol}...`);
         ws.send(JSON.stringify({ ticks: symbol, subscribe: 1 }));
+
+        pingTimer = setInterval(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ ping: 1 }));
+          }
+        }, 25000);
       };
 
       ws.onmessage = (event) => {
         const data = JSON.parse(event.data);
+        if (data.error) {
+          logMsg(`API Error: ${data.error.message} (Code: ${data.error.code})`);
+          statusEl.textContent = `API Error: ${data.error.message}`;
+          statusEl.style.color = '#ef4444';
+          return;
+        }
         if (data.tick) {
-          const quoteStr = data.tick.quote.toFixed(data.tick.pip_size);
-          const lastDigit = parseInt(quoteStr.slice(-1), 10);
-
-          quoteEl.textContent = quoteStr;
-          lastDigitEl.textContent = lastDigit;
-
-          if (lastDigit > selectedBarrier) {
-            lastRelationEl.textContent = `(Over ${selectedBarrier})`;
-            lastRelationEl.style.color = '#22c55e';
-          } else if (lastDigit < selectedBarrier) {
-            lastRelationEl.textContent = `(Under ${selectedBarrier})`;
-            lastRelationEl.style.color = '#ef4444';
-          } else {
-            lastRelationEl.textContent = `(On Barrier ${selectedBarrier})`;
-            lastRelationEl.style.color = '#eab308';
-          }
-
-          ticks.push(lastDigit);
-          if (ticks.length > MAX_TICKS) ticks.shift();
-          updateStats();
+          const quoteStr = Number(data.tick.quote).toFixed(data.tick.pip_size);
+          processTick(quoteStr);
         }
       };
 
       ws.onerror = () => {
-        statusEl.textContent = 'Connection error. Check internet or refresh.';
+        logMsg('WebSocket network/ISP error (Code 1006).');
+      };
+
+      ws.onclose = (event) => {
+        clearInterval(pingTimer);
+        if (isSimMode) return;
+        urlIndex++;
+        logMsg(`Closed (Code ${event.code}). Trying next server in 3s...`);
+        statusEl.textContent = `Network blocked (Code ${event.code}) — trying backup server...`;
         statusEl.style.color = '#ef4444';
+        retryTimer = setTimeout(() => connectLive(''), 3000);
       };
     }
 
@@ -312,10 +472,7 @@
 
       document.getElementById('sampleCount').textContent = total;
 
-      let even = 0;
-      let over = 0;
-      let under = 0;
-      let equal = 0;
+      let even = 0, over = 0, under = 0, equal = 0;
       const counts = Array(10).fill(0);
 
       ticks.forEach(d => {
@@ -371,9 +528,15 @@
       }
     }
 
-    marketSelect.addEventListener('change', (e) => connect(e.target.value));
+    marketSelect.addEventListener('change', () => {
+      if (isSimMode) startSimMode();
+      else connectLive(appIdInput.value.trim());
+    });
+    reconnectBtn.addEventListener('click', () => connectLive(appIdInput.value.trim()));
+    simBtn.addEventListener('click', () => startSimMode());
+
     initUI();
-    connect(marketSelect.value);
+    connectLive('');
   </script>
 </body>
 </html>
