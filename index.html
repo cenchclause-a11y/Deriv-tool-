@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Deriv Volatility Tick & Over/Under Analyzer</title>
+  <title>Deriv Live Tick & Over/Under Analyzer</title>
   <style>
     :root {
       --bg: #0f172a;
@@ -48,53 +48,20 @@
       border-radius: 12px;
       margin-bottom: 16px;
     }
-    select, input {
+    select {
       background: var(--bg);
       color: var(--text);
       border: 1px solid #334155;
-      padding: 10px 12px;
-      border-radius: 8px;
-      font-size: 0.95rem;
-    }
-    .btn-small {
-      background: var(--accent);
-      color: #0f172a;
-      border: none;
       padding: 10px 14px;
       border-radius: 8px;
-      font-weight: bold;
+      font-size: 1rem;
       cursor: pointer;
-    }
-    .btn-sim {
-      background: #334155;
-      color: var(--text);
-      border: 1px solid #475569;
-      padding: 10px 14px;
-      border-radius: 8px;
-      font-weight: bold;
-      cursor: pointer;
-    }
-    .btn-sim.active {
-      background: var(--yellow);
-      color: #0f172a;
-      border-color: var(--yellow);
     }
     .status {
-      font-size: 0.85rem;
+      font-size: 0.88rem;
+      font-weight: bold;
       color: var(--yellow);
-      margin-top: 4px;
-    }
-    .control-bar {
-      background: var(--card);
-      padding: 14px 18px;
-      border-radius: 12px;
-      margin-bottom: 16px;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      font-size: 0.85rem;
+      margin-top: 6px;
     }
     .grid {
       display: grid;
@@ -113,7 +80,7 @@
       color: var(--muted);
     }
     .big-num {
-      font-size: 2rem;
+      font-size: 2.1rem;
       font-weight: bold;
       color: var(--accent);
     }
@@ -176,17 +143,6 @@
       margin-top: 12px;
       font-size: 0.9rem;
     }
-    .diag-log {
-      font-family: monospace;
-      font-size: 0.78rem;
-      color: var(--muted);
-      background: var(--bg);
-      padding: 10px;
-      border-radius: 8px;
-      margin-top: 10px;
-      max-height: 90px;
-      overflow-y: auto;
-    }
   </style>
 </head>
 <body>
@@ -198,7 +154,7 @@
     <div class="header">
       <div>
         <h2 style="margin:0; font-size:1.3rem;">Deriv Live Tick & Over/Under Analyzer</h2>
-        <div class="status" id="status">Connecting to Deriv public feed...</div>
+        <div class="status" id="status">Connecting to live Deriv feed...</div>
       </div>
       <div>
         <select id="marketSelect">
@@ -213,18 +169,9 @@
       </div>
     </div>
 
-    <div class="control-bar">
-      <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
-        <span style="color:var(--muted);">App ID:</span>
-        <input type="text" id="appIdInput" value="1089" style="width:110px;" />
-        <button class="btn-small" id="reconnectBtn">Live Connect</button>
-      </div>
-      <button class="btn-sim" id="simBtn">Run RNG Practice Mode</button>
-    </div>
-
     <div class="grid">
       <div class="card">
-        <h3>Latest Quote & Last Digit</h3>
+        <h3>Latest Live Quote & Last Digit</h3>
         <div class="big-num" id="quoteDisplay">--.--</div>
         <div style="margin-top:8px; color:var(--muted);">
           Last Digit: <strong id="lastDigit" style="color:var(--text); font-size:1.3rem;">-</strong>
@@ -242,7 +189,7 @@
           <div class="bar-fill-green" id="evenBar" style="width:50%;"></div>
           <div class="bar-fill-red" id="oddBar" style="width:50%;"></div>
         </div>
-        <div class="signal-box" id="statObservation">Gathering tick sample...</div>
+        <div class="signal-box" id="statObservation">Gathering live tick sample...</div>
       </div>
     </div>
 
@@ -266,46 +213,32 @@
     <div class="card">
       <h3>Digit Frequency (0–9) — <span style="color:var(--green);">Green = Over</span> | <span style="color:var(--yellow);">Yellow = Barrier</span> | <span style="color:var(--red);">Red = Under</span></h3>
       <div class="digits-grid" id="digitsGrid"></div>
-      <div class="diag-log" id="diagLog">Connection log ready...</div>
     </div>
   </div>
 
   <script>
-    const CANDIDATE_URLS = [
-      "wss://ws.derivws.com/websockets/v3?app_id=1089",
+    const LIVE_ENDPOINTS = [
       "wss://ws.derivws.com/websockets/v3?app_id=36544",
-      "wss://frontend.derivws.com/websockets/v3?app_id=1089",
-      "wss://blue.derivws.com/websockets/v3?app_id=1089",
-      "wss://green.derivws.com/websockets/v3?app_id=1089"
+      "wss://frontend.derivws.com/websockets/v3?app_id=36544",
+      "wss://blue.derivws.com/websockets/v3?app_id=36544",
+      "wss://green.derivws.com/websockets/v3?app_id=36544"
     ];
 
-    let urlIndex = 0;
+    let epIndex = 0;
     let ws = null;
     let pingTimer = null;
     let retryTimer = null;
-    let simTimer = null;
-    let isSimMode = false;
     let ticks = [];
     let selectedBarrier = 4;
-    let simPrice = 452180.50;
     const MAX_TICKS = 100;
 
     const marketSelect = document.getElementById('marketSelect');
-    const appIdInput = document.getElementById('appIdInput');
-    const reconnectBtn = document.getElementById('reconnectBtn');
-    const simBtn = document.getElementById('simBtn');
     const statusEl = document.getElementById('status');
     const quoteEl = document.getElementById('quoteDisplay');
     const lastDigitEl = document.getElementById('lastDigit');
     const lastRelationEl = document.getElementById('lastRelation');
     const digitsGrid = document.getElementById('digitsGrid');
     const barrierButtons = document.getElementById('barrierButtons');
-    const diagLog = document.getElementById('diagLog');
-
-    function logMsg(msg) {
-      const now = new Date().toLocaleTimeString();
-      diagLog.innerHTML = `[${now}] ${msg}<br>` + diagLog.innerHTML;
-    }
 
     function initUI() {
       digitsGrid.innerHTML = '';
@@ -337,10 +270,9 @@
       if (ticks.length > 0) updateStats();
     }
 
-    function stopAll() {
+    function connectLive() {
       clearInterval(pingTimer);
       clearTimeout(retryTimer);
-      clearInterval(simTimer);
       if (ws) {
         ws.onopen = null;
         ws.onmessage = null;
@@ -349,85 +281,19 @@
         ws.close();
         ws = null;
       }
-    }
 
-    function processTick(quoteStr) {
-      const lastDigit = parseInt(quoteStr.slice(-1), 10);
-      if (isNaN(lastDigit)) return;
-
-      quoteEl.textContent = quoteStr;
-      lastDigitEl.textContent = lastDigit;
-
-      if (lastDigit > selectedBarrier) {
-        lastRelationEl.textContent = `(Over ${selectedBarrier})`;
-        lastRelationEl.style.color = '#22c55e';
-      } else if (lastDigit < selectedBarrier) {
-        lastRelationEl.textContent = `(Under ${selectedBarrier})`;
-        lastRelationEl.style.color = '#ef4444';
-      } else {
-        lastRelationEl.textContent = `(On Barrier ${selectedBarrier})`;
-        lastRelationEl.style.color = '#eab308';
-      }
-
-      ticks.push(lastDigit);
-      if (ticks.length > MAX_TICKS) ticks.shift();
-      updateStats();
-    }
-
-    function startSimMode() {
-      stopAll();
-      isSimMode = true;
-      simBtn.classList.add('active');
-      simBtn.textContent = 'Practice Mode Active (RNG)';
       ticks = [];
-      statusEl.textContent = `Simulated RNG Stream • ${marketSelect.value}`;
-      statusEl.style.color = '#eab308';
-      logMsg('Switched to built-in Crypto RNG Practice Mode.');
-
-      simTimer = setInterval(() => {
-        const arr = new Uint32Array(1);
-        window.crypto.getRandomValues(arr);
-        const digit = arr[0] % 10;
-        const delta = ((arr[0] % 200) - 100) / 10;
-        simPrice = Math.max(100, simPrice + delta);
-        const baseStr = simPrice.toFixed(1);
-        processTick(baseStr + digit);
-      }, 1000);
-    }
-
-    function connectLive(customId) {
-      stopAll();
-      isSimMode = false;
-      simBtn.classList.remove('active');
-      simBtn.textContent = 'Run RNG Practice Mode';
-      ticks = [];
-
       const symbol = marketSelect.value;
-      let targetUrl;
+      const url = LIVE_ENDPOINTS[epIndex % LIVE_ENDPOINTS.length];
 
-      if (customId && customId !== '1089') {
-        targetUrl = `wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(customId)}`;
-      } else {
-        targetUrl = CANDIDATE_URLS[urlIndex % CANDIDATE_URLS.length];
-      }
-
-      statusEl.textContent = `Connecting to Deriv server (${(urlIndex % CANDIDATE_URLS.length) + 1}/${CANDIDATE_URLS.length})...`;
+      statusEl.textContent = `Connecting to live ${symbol}...`;
       statusEl.style.color = '#eab308';
-      logMsg(`Trying ${targetUrl}`);
 
-      try {
-        ws = new WebSocket(targetUrl);
-      } catch (err) {
-        logMsg(`Socket creation blocked: ${err.message}`);
-        statusEl.textContent = 'Browser blocked WebSocket — tap Practice Mode or check network.';
-        statusEl.style.color = '#ef4444';
-        return;
-      }
+      ws = new WebSocket(url);
 
       ws.onopen = () => {
         statusEl.textContent = `Connected • Live ${symbol}`;
         statusEl.style.color = '#22c55e';
-        logMsg(`Connected successfully! Subscribing to ${symbol}...`);
         ws.send(JSON.stringify({ ticks: symbol, subscribe: 1 }));
 
         pingTimer = setInterval(() => {
@@ -439,30 +305,37 @@
 
       ws.onmessage = (event) => {
         const data = JSON.parse(event.data);
-        if (data.error) {
-          logMsg(`API Error: ${data.error.message} (Code: ${data.error.code})`);
-          statusEl.textContent = `API Error: ${data.error.message}`;
-          statusEl.style.color = '#ef4444';
-          return;
-        }
         if (data.tick) {
           const quoteStr = Number(data.tick.quote).toFixed(data.tick.pip_size);
-          processTick(quoteStr);
+          const lastDigit = parseInt(quoteStr.slice(-1), 10);
+          if (isNaN(lastDigit)) return;
+
+          quoteEl.textContent = quoteStr;
+          lastDigitEl.textContent = lastDigit;
+
+          if (lastDigit > selectedBarrier) {
+            lastRelationEl.textContent = `(Over ${selectedBarrier})`;
+            lastRelationEl.style.color = '#22c55e';
+          } else if (lastDigit < selectedBarrier) {
+            lastRelationEl.textContent = `(Under ${selectedBarrier})`;
+            lastRelationEl.style.color = '#ef4444';
+          } else {
+            lastRelationEl.textContent = `(On Barrier ${selectedBarrier})`;
+            lastRelationEl.style.color = '#eab308';
+          }
+
+          ticks.push(lastDigit);
+          if (ticks.length > MAX_TICKS) ticks.shift();
+          updateStats();
         }
       };
 
-      ws.onerror = () => {
-        logMsg('WebSocket network/ISP error (Code 1006).');
-      };
-
-      ws.onclose = (event) => {
+      ws.onclose = () => {
         clearInterval(pingTimer);
-        if (isSimMode) return;
-        urlIndex++;
-        logMsg(`Closed (Code ${event.code}). Trying next server in 3s...`);
-        statusEl.textContent = `Network blocked (Code ${event.code}) — trying backup server...`;
-        statusEl.style.color = '#ef4444';
-        retryTimer = setTimeout(() => connectLive(''), 3000);
+        epIndex++;
+        statusEl.textContent = `Reconnecting to live ${symbol}...`;
+        statusEl.style.color = '#eab308';
+        retryTimer = setTimeout(connectLive, 2000);
       };
     }
 
@@ -492,7 +365,7 @@
 
       const obsEl = document.getElementById('statObservation');
       if (total < 20) {
-        obsEl.textContent = `Gathering baseline sample (${total}/20 ticks)...`;
+        obsEl.textContent = `Gathering live tick sample (${total}/20 ticks)...`;
       } else if (evenPct >= 60) {
         obsEl.textContent = `Skew Alert: Even is dominant at ${evenPct}%.`;
       } else if (oddPct >= 60) {
@@ -528,15 +401,9 @@
       }
     }
 
-    marketSelect.addEventListener('change', () => {
-      if (isSimMode) startSimMode();
-      else connectLive(appIdInput.value.trim());
-    });
-    reconnectBtn.addEventListener('click', () => connectLive(appIdInput.value.trim()));
-    simBtn.addEventListener('click', () => startSimMode());
-
+    marketSelect.addEventListener('change', connectLive);
     initUI();
-    connectLive('');
+    connectLive();
   </script>
 </body>
 </html>
